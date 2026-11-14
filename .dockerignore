@@ -10,3 +10,5 @@ server/data
 deploy
 **/.env
 *.md
+e2e
+eslint.config.mjs

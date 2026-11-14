@@ -39,6 +39,29 @@ npm run test:db -w server
 npm test
 ```
 
+Lint:
+
+```bash
+npm run lint
+```
+
+End-to-end browser tests (Playwright) run against a throwaway stack with its own in-memory
+PostgreSQL and Mailpit on ports 3190 and 8125, separate from dev/UAT/prod:
+
+```bash
+npm run e2e:up
+```
+
+```bash
+npm run e2e
+```
+
+```bash
+npm run e2e:down
+```
+
+First time only, install the test browser with `npx -w e2e playwright install chromium`.
+
 Import an old SQLite database (pre-PostgreSQL builds) into a new organisation:
 
 ```bash
@@ -53,6 +76,7 @@ npm run import:sqlite -w server -- path/to/impulse.db --name "My club"
 | `PUBLIC_URL` | `http://localhost:<PORT>` | Address users reach the app at. Used in emailed links; an `https://` value makes the session cookie HTTPS-only. |
 | `SMTP_URL` | _(none)_ | Outgoing mail. Unset: emails are printed to the server log. |
 | `MAIL_FROM` | `Impulse <no-reply@impulse.localhost>` | Sender address |
+| `AUTH_RATE_LIMIT_MAX` | `10` | Attempts per minute per address on login, sign-up, reset and invitation routes |
 | `TRUST_PROXY` | `false` | Set `true` behind a reverse proxy so rate limits see real client addresses |
 | `APP_ENV` | `local` | Reported by `/healthz` |
 | `CORS_ORIGIN` | _(none)_ | Comma-separated origins, only if the frontend is on a different origin |

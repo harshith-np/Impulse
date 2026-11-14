@@ -1,0 +1,24 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # One PR for routine minor/patch bumps; majors arrive separately so they get a real look.
+      minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # Installed from the SheetJS CDN tarball, not the npm registry.
+      - dependency-name: xlsx
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

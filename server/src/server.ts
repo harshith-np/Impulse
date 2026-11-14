@@ -27,6 +27,8 @@ const app = await buildApp({
   db, corsOrigins, staticDir, mailer, publicUrl,
   cookieSecure: publicUrl.startsWith("https://"),
   trustProxy: process.env.TRUST_PROXY === "true",
+  // Attempts per minute per address on login, sign-up, reset and invitation routes.
+  authRateLimitMax: Number(process.env.AUTH_RATE_LIMIT_MAX || 10),
 });
 if (applied.length) app.log.info({ applied }, "database migrations applied");
 

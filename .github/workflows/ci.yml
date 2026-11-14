@@ -13,6 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Lint, types, API tests against a real PostgreSQL, production build.
   test:
     runs-on: ubuntu-latest
     services:
@@ -32,27 +33,55 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: npm run lint
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
 
-  image:
+  # Secrets committed by mistake, and known-vulnerable dependencies.
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # gitleaks scans the whole history
+      - name: Scan for committed secrets
+        run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest git /repo --redact --no-banner
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Audit dependencies that ship to production
+        run: npm audit --omit=dev --audit-level=moderate
+      - name: Audit build and test tooling
+        run: npm audit --audit-level=high
+
+  # Builds the real image and drives it with a browser: sign-up, invitations, password reset,
+  # persistence, conflict handling, isolation, backup round trip.
+  e2e:
     runs-on: ubuntu-latest
     needs: test
     steps:
       - uses: actions/checkout@v4
-      - name: Build image
-        run: docker build --build-arg BUILD_SHA=${{ github.sha }} -t impulse:ci .
-      - name: Start container and check health
-        run: |
-          docker network create ci
-          docker run -d --name pg --network ci -e POSTGRES_PASSWORD=ci postgres:17-alpine
-          until docker exec pg pg_isready -U postgres; do sleep 1; done
-          docker run -d --name impulse --network ci -p 3001:3001 -e APP_ENV=ci \
-            -e DATABASE_URL=postgres://postgres:ci@pg:5432/postgres impulse:ci
-          for i in $(seq 1 20); do
-            if curl -fsS http://localhost:3001/healthz; then exit 0; fi
-            sleep 1
-          done
-          docker logs impulse
-          exit 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Build image and start the end-to-end stack
+        run: npm run e2e:up
+      - name: Install browser
+        run: npx -w e2e playwright install --with-deps chromium
+      - run: npm run e2e
+      - name: Container logs
+        if: failure()
+        run: docker compose -p impulse-e2e -f deploy/compose.e2e.yml logs --no-color
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+          retention-days: 7

@@ -268,7 +268,7 @@ VM is no longer enough. The image-promotion model in section 6 carries over unch
 
 ## 9. Staged build order
 
-Progress: stages 1 to 4 complete (2026-11-14).
+Progress: stages 1 to 5 complete (2026-11-14).
 
 ### Stage 1 — Foundation (local only)
 

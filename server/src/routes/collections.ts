@@ -27,7 +27,7 @@ export function readObject(store: Store, key: string): Record<string, unknown> |
 }
 
 const Params = z.object({ collection: z.string(), id: z.string().min(1).optional() });
-const RecordBody = z.record(z.unknown());
+const RecordBody = z.record(z.string(), z.unknown());
 
 function resolveCollection(params: unknown, { forWrite }: { forWrite: boolean }) {
   const p = Params.parse(params);

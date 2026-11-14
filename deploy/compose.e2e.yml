@@ -1,0 +1,41 @@
+# Self-contained, throwaway stack for end-to-end tests: its own PostgreSQL (in memory), Mailpit
+# and app container. Nothing here touches the dev/uat/prod stacks or their data.
+#   docker compose -p impulse-e2e -f deploy/compose.e2e.yml up -d --build --wait
+#   docker compose -p impulse-e2e -f deploy/compose.e2e.yml down -v
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: e2e-admin
+    tmpfs:
+      - /var/lib/postgresql/data
+    volumes:
+      - ./e2e-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U impulse_e2e -d impulse_e2e"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "127.0.0.1:8125:8025"
+
+  app:
+    image: ${IMAGE:-impulse:local}
+    build:
+      context: ..
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: e2e
+      # A non-superuser role, so row-level security is in force exactly as in real environments.
+      DATABASE_URL: postgres://impulse_e2e:e2e@postgres:5432/impulse_e2e
+      SMTP_URL: smtp://mailpit:1025
+      PUBLIC_URL: http://localhost:3190
+      # The whole suite signs up from one address; the production limit would block it.
+      AUTH_RATE_LIMIT_MAX: "1000"
+    ports:
+      - "127.0.0.1:3190:3001"

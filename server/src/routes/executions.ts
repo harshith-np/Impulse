@@ -12,7 +12,7 @@ import { DomainError } from "../domain/state.js";
 import { readArray } from "./collections.js";
 
 const DateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-const Patch = z.record(z.any()).refine((p) => typeof p.status === "string", "patch.status is required");
+const Patch = z.record(z.string(), z.any()).refine((p) => typeof p.status === "string", "patch.status is required");
 
 const UpsertBody = z.discriminatedUnion("executionType", [
   z.object({
@@ -28,7 +28,7 @@ const UpsertBody = z.discriminatedUnion("executionType", [
       weekNumber: z.number().int().nullable(),
       dayNumber: z.number().int().nullable(),
       sessionNameAtExecution: z.string(),
-      prescriptionSnapshot: z.record(z.unknown()),
+      prescriptionSnapshot: z.record(z.string(), z.unknown()),
     }).optional(),
   }),
   z.object({
