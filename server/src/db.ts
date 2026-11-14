@@ -1,4 +1,5 @@
 import pg from "pg";
+import { DomainError } from "./domain/state.js";
 
 export type ReadResult =
   | { status: "ok"; value: unknown; raw: string; updatedAt: string }
@@ -23,9 +24,11 @@ export interface Db {
   createOrganisation(name: string): Promise<string>;
   ensureOrganisation(id: string, name: string): Promise<void>;
   getRaw(orgId: string, key: string): Promise<RawRow | undefined>;
-  // Stores the serialized string verbatim (never re-serialized).
-  putRaw(orgId: string, key: string, serialized: string): Promise<{ updatedAt: string; version: number }>;
-  remove(orgId: string, key: string): Promise<void>;
+  // Stores the serialized string verbatim (never re-serialized). Writing the value that is
+  // already stored is a no-op and keeps the version. With baseVersion (the version the caller
+  // last read; 0 = key was missing) the write is refused with 409 if someone changed the key since.
+  putRaw(orgId: string, key: string, serialized: string, baseVersion?: number): Promise<{ updatedAt: string; version: number }>;
+  remove(orgId: string, key: string, baseVersion?: number): Promise<void>;
   // Runs fn against the organisation's data inside ONE PostgreSQL transaction — all-or-nothing
   // across every key it touches. Writers for the same organisation are serialised.
   withOrg<T>(orgId: string, fn: (store: Store) => T): Promise<T>;
@@ -35,7 +38,7 @@ export interface Db {
 const UPSERT = `
   INSERT INTO kv_store (organisation_id, key, value) VALUES ($1, $2, $3)
   ON CONFLICT (organisation_id, key) DO UPDATE
-    SET value = EXCLUDED.value, version = kv_store.version + 1, updated_at = now()
+    SET value = EXCLUDED.value, version = nextval('kv_store_version_seq'), updated_at = now()
   RETURNING updated_at, version`;
 
 export function openDb(connectionString = process.env.DATABASE_URL): Db {
@@ -63,6 +66,9 @@ export function openDb(connectionString = process.env.DATABASE_URL): Db {
   }
 
   type Row = { key: string; value: string; updated_at: Date; version: string };
+  const SELECT_ONE = "SELECT key, value, updated_at, version FROM kv_store WHERE organisation_id = $1 AND key = $2";
+  const stale = (key: string, currentVersion: number) =>
+    new DomainError(409, `"${key}" was changed by someone else since you loaded it. Reload to get the latest data.`, { code: "stale_write", key, currentVersion });
 
   return {
     pool,
@@ -83,14 +89,21 @@ export function openDb(connectionString = process.env.DATABASE_URL): Db {
         return row ? { value: row.value, updatedAt: row.updated_at.toISOString(), version: Number(row.version) } : undefined;
       });
     },
-    putRaw(orgId, key, serialized) {
+    putRaw(orgId, key, serialized, baseVersion) {
       return inOrgTx(orgId, true, async (client) => {
+        const current = (await client.query<Row>(SELECT_ONE, [orgId, key])).rows[0];
+        const currentVersion = current ? Number(current.version) : 0;
+        if (current && current.value === serialized) return { updatedAt: current.updated_at.toISOString(), version: currentVersion };
+        if (baseVersion !== undefined && baseVersion !== currentVersion) throw stale(key, currentVersion);
         const r = await client.query<{ updated_at: Date; version: string }>(UPSERT, [orgId, key, serialized]);
         return { updatedAt: r.rows[0].updated_at.toISOString(), version: Number(r.rows[0].version) };
       });
     },
-    remove(orgId, key) {
+    remove(orgId, key, baseVersion) {
       return inOrgTx(orgId, true, async (client) => {
+        const current = (await client.query<Row>(SELECT_ONE, [orgId, key])).rows[0];
+        if (!current) return;
+        if (baseVersion !== undefined && baseVersion !== Number(current.version)) throw stale(key, Number(current.version));
         await client.query("DELETE FROM kv_store WHERE organisation_id = $1 AND key = $2", [orgId, key]);
       });
     },
@@ -99,7 +112,11 @@ export function openDb(connectionString = process.env.DATABASE_URL): Db {
       return inOrgTx(orgId, true, async (client) => {
         const rows = (await client.query<Row>("SELECT key, value, updated_at, version FROM kv_store WHERE organisation_id = $1", [orgId])).rows;
         const current = new Map<string, { raw: string; updatedAt: string }>();
-        for (const row of rows) current.set(row.key, { raw: row.value, updatedAt: row.updated_at.toISOString() });
+        const loaded = new Map<string, string>();
+        for (const row of rows) {
+          current.set(row.key, { raw: row.value, updatedAt: row.updated_at.toISOString() });
+          loaded.set(row.key, row.value);
+        }
         const dirty = new Map<string, string | null>(); // null = delete
 
         const store: Store = {
@@ -125,6 +142,7 @@ export function openDb(connectionString = process.env.DATABASE_URL): Db {
 
         const result = fn(store);
         for (const [key, raw] of dirty) {
+          if (raw === loaded.get(key)) continue; // unchanged: keep its version so open sessions stay current
           if (raw === null) await client.query("DELETE FROM kv_store WHERE organisation_id = $1 AND key = $2", [orgId, key]);
           else await client.query(UPSERT, [orgId, key, raw]);
         }

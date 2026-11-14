@@ -4,7 +4,7 @@
 export const AUTH_CSS = `
 @import url('https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap');
 
-.ia-page, .ia-account, .ia-overlay { font-family: Inter, system-ui, sans-serif; color: #1E2430; -webkit-font-smoothing: antialiased; }
+.ia-page, .ia-account, .ia-overlay, .ia-conflict { font-family: Inter, system-ui, sans-serif; color: #1E2430; -webkit-font-smoothing: antialiased; }
 .ia-page { min-height: 100vh; box-sizing: border-box; padding: 48px 16px; background: #F4F5F7; display: flex; flex-direction: column; align-items: center; gap: 28px; }
 .ia-page *, .ia-account *, .ia-overlay * { box-sizing: border-box; }
 
@@ -45,6 +45,12 @@ export const AUTH_CSS = `
 .ia-role { display: inline-block; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; border-radius: 999px; padding: 2px 8px; background: #F3F4F6; color: #374151; white-space: nowrap; }
 .ia-role-owner { background: #FFF1E6; color: #C2410C; }
 .ia-role-viewer { background: #EEF2FF; color: #3730A3; }
+
+/* Stale-data bar, pinned to the top over the app */
+.ia-conflict { position: fixed; top: 0; left: 0; right: 0; z-index: 2147483002; box-sizing: border-box; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 12px 20px; padding: 12px 16px; background: #FFF7ED; border-bottom: 2px solid #F97316; box-shadow: 0 6px 20px rgba(30, 36, 48, 0.18); font-size: 14px; line-height: 1.45; }
+.ia-conflict > div { flex: 1 1 320px; max-width: 760px; display: flex; flex-direction: column; gap: 2px; }
+.ia-conflict span { color: #4B5563; }
+.ia-conflict .ia-btn { flex: none; padding: 8px 18px; }
 
 /* Account control, bottom-right over the app */
 .ia-account { position: fixed; right: 16px; bottom: 16px; z-index: 2147483000; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }

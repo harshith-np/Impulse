@@ -68,6 +68,24 @@ npm run import:sqlite -w server -- path/to/impulse.db --name "My club"
   security enforces that scope independently of application code.
 - Writes to one organisation are serialised, so multi-collection operations stay atomic.
 
+## Stale-write protection
+
+The UI saves whole collections, so two people (or two tabs) editing the same collection could
+overwrite each other. Every stored key has a version, taken from one ever-increasing sequence.
+
+- `GET /api/storage/:key` returns `version`. `PUT` accepts `baseVersion` (the version last read;
+  `0` means the key was missing) and `DELETE` accepts `?baseVersion=`. If the key has changed
+  since, the server answers `409` with `details.code = "stale_write"` and changes nothing.
+- Omitting `baseVersion` overwrites unconditionally (scripts, API clients).
+- Saving a value identical to what is stored is a no-op and keeps the version.
+- Import, restore and the collection/execution routes bump only the keys they actually change,
+  so open browser sessions become stale for exactly those keys.
+- `storageBridge.js` tracks versions per key. After a `409` the tab stops saving altogether and
+  shows a reload bar, so half of a multi-collection change can never be saved from stale data.
+
+This prevents silent data loss; it is not live collaboration. Collections saved in the same
+instant before the conflict was detected may already have been stored.
+
 ## Accounts and access
 
 - Sign-up creates a user and an organisation they own. Owners invite others by email link.

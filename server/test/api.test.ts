@@ -307,10 +307,72 @@ test("concurrency: parallel writes to one organisation are serialised, none lost
   assert.equal((await read("athletes")).length, 20);
 });
 
-test("storage: version increments on every write", async () => {
-  const first = (await put("sports", [])).json();
-  const second = (await put("sports", [{ id: "s1" }])).json();
-  assert.equal(first.version, 1);
-  assert.equal(second.version, 2);
-  assert.equal((await get("sports")).json().version, 2);
+// ---------- Stale-write protection ----------
+const putAt = (key: string, value: unknown, baseVersion: number) =>
+  app.inject({ method: "PUT", url: `/api/storage/${key}`, payload: { value: JSON.stringify(value), baseVersion } });
+const versionOf = async (key: string) => { const r = await get(key); return r.statusCode === 404 ? 0 : r.json().version; };
+
+test("conflict: a write based on stale data is refused and changes nothing", async () => {
+  const v1 = (await putAt("athletes", [{ id: "a1" }], 0)).json().version; // 0 = "I saw it missing"
+  // Coach B saves first; coach A (still holding v1) is refused.
+  const b = await putAt("athletes", [{ id: "a1" }, { id: "b" }], v1);
+  assert.equal(b.statusCode, 200);
+  const a = await putAt("athletes", [{ id: "a1" }, { id: "a" }], v1);
+  assert.equal(a.statusCode, 409);
+  assert.equal(a.json().details.code, "stale_write");
+  assert.equal(a.json().details.currentVersion, b.json().version);
+  assert.deepEqual(await read("athletes"), [{ id: "a1" }, { id: "b" }]);
+  // After re-reading, A's write goes through.
+  assert.equal((await putAt("athletes", [{ id: "a1" }, { id: "b" }, { id: "a" }], await versionOf("athletes"))).statusCode, 200);
+  // Believing a key is missing when it has since been created is also stale.
+  assert.equal((await putAt("athletes", [], 0)).statusCode, 409);
+  // Writes without baseVersion (scripts, older clients) still overwrite.
+  assert.equal((await put("athletes", [])).statusCode, 200);
+});
+
+test("conflict: versions always increase and are never reused after delete", async () => {
+  const first = (await put("sports", [])).json().version;
+  const second = (await put("sports", [{ id: "s1" }])).json().version;
+  assert.ok(second > first);
+  assert.equal(await versionOf("sports"), second);
+  await app.inject({ method: "DELETE", url: "/api/storage/sports" });
+  const recreated = (await put("sports", [])).json().version;
+  assert.ok(recreated > second);
+  assert.equal((await putAt("sports", [{ id: "x" }], first)).statusCode, 409); // old version from before the delete
+});
+
+test("conflict: re-saving identical data is a no-op and does not invalidate others", async () => {
+  const v = (await put("sports", [{ id: "s1" }])).json().version;
+  assert.equal((await put("sports", [{ id: "s1" }])).json().version, v);
+  // Even with a stale base, writing what is already stored is harmless and accepted.
+  assert.equal((await putAt("sports", [{ id: "s1" }], 0)).statusCode, 200);
+  assert.equal(await versionOf("sports"), v);
+  // Server-side operations only bump the keys they actually change.
+  await put("athletes", [{ id: "a1", name: "A" }]);
+  const sportsBefore = await versionOf("sports");
+  await app.inject({ method: "PATCH", url: "/api/collections/athletes/a1", payload: { name: "B" } });
+  assert.equal(await versionOf("sports"), sportsBefore);
+});
+
+test("conflict: server-side changes and deletes make an open session stale", async () => {
+  const v = (await put("athletes", [{ id: "a1", name: "A" }])).json().version;
+  await app.inject({ method: "PATCH", url: "/api/collections/athletes/a1", payload: { name: "Edited elsewhere" } });
+  assert.equal((await putAt("athletes", [{ id: "a1", name: "Mine" }], v)).statusCode, 409);
+  assert.equal((await read("athletes"))[0].name, "Edited elsewhere");
+
+  const s = (await put("sports", [{ id: "s1" }])).json().version;
+  await put("sports", [{ id: "s2" }]);
+  assert.equal((await app.inject({ method: "DELETE", url: `/api/storage/sports?baseVersion=${s}` })).statusCode, 409);
+  assert.deepEqual(await read("sports"), [{ id: "s2" }]);
+  assert.equal((await app.inject({ method: "DELETE", url: `/api/storage/sports?baseVersion=${await versionOf("sports")}` })).statusCode, 200);
+  // A session that last saw the key present cannot recreate it over a delete made elsewhere.
+  assert.equal((await putAt("sports", [{ id: "s1" }], s)).statusCode, 409);
+});
+
+test("conflict: of many simultaneous writers from the same version, exactly one wins", async () => {
+  const v = (await put("logs", [])).json().version;
+  const results = await Promise.all(Array.from({ length: 10 }, (_, n) => putAt("logs", [{ id: `w${n}` }], v)));
+  assert.equal(results.filter((r) => r.statusCode === 200).length, 1);
+  assert.equal(results.filter((r) => r.statusCode === 409).length, 9);
+  assert.equal((await read("logs")).length, 1);
 });

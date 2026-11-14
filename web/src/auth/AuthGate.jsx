@@ -19,6 +19,7 @@ export default function AuthGate() {
   const [me, setMe] = useState(undefined); // undefined = loading, null = signed out
   const [route, setRoute] = useState(readHashRoute);
   const [loadError, setLoadError] = useState(null);
+  const [conflict, setConflict] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -34,9 +35,12 @@ export default function AuthGate() {
   useEffect(() => {
     const onUnauthorized = () => setMe(null);
     const onHash = () => setRoute(readHashRoute());
+    const onConflict = () => setConflict(true);
+    window.addEventListener("impulse:conflict", onConflict);
     window.addEventListener("impulse:unauthorized", onUnauthorized);
     window.addEventListener("hashchange", onHash);
     return () => {
+      window.removeEventListener("impulse:conflict", onConflict);
       window.removeEventListener("impulse:unauthorized", onUnauthorized);
       window.removeEventListener("hashchange", onHash);
     };
@@ -61,7 +65,22 @@ export default function AuthGate() {
         <App />
       </Suspense>
       <AccountMenu me={me} />
+      {conflict && <ConflictBar />}
     </>
+  );
+}
+
+// Shown once the server has refused a save because the data changed underneath this tab. The
+// bridge has already stopped saving; the only way forward is to reload onto the latest data.
+function ConflictBar() {
+  return (
+    <div className="ia-conflict" role="alert">
+      <div>
+        <strong>This data was changed somewhere else.</strong>
+        <span>Another person or tab saved changes after you opened this page. Your latest change was not saved, and nothing more will be saved from this tab. Reload to get the current data, then make your change again.</span>
+      </div>
+      <button className="ia-btn" onClick={() => window.location.reload()}>Reload</button>
+    </div>
   );
 }
 
