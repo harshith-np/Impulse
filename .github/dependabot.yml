@@ -12,11 +12,26 @@ updates:
     ignore:
       # Installed from the SheetJS CDN tarball, not the npm registry.
       - dependency-name: xlsx
+      # App.jsx is written for React 18 and its toolchain; moving to React 19 is a planned
+      # migration, not a routine bump. (React 19 broke the end-to-end tests in CI.)
+      - dependency-name: react
+        update-types: [version-update:semver-major]
+      - dependency-name: react-dom
+        update-types: [version-update:semver-major]
+      - dependency-name: "@vitejs/plugin-react"
+        update-types: [version-update:semver-major]
+      # Keep @types/node on the same major as the Node runtime (.nvmrc).
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Production stays on the Node LTS line pinned in .nvmrc; majors are a deliberate change.
+      - dependency-name: node
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: github-actions
     directory: /
