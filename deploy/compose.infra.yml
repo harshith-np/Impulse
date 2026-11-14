@@ -1,0 +1,39 @@
+# Shared services used by every environment: one PostgreSQL server (three databases) and Mailpit.
+#   docker compose -p impulse-infra -f compose.infra.yml --env-file env/infra.env up -d
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      DEV_DB_PASSWORD: ${DEV_DB_PASSWORD}
+      UAT_DB_PASSWORD: ${UAT_DB_PASSWORD}
+      PROD_DB_PASSWORD: ${PROD_DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - impulse
+
+  # Catches outgoing email in dev and UAT. Web UI on http://localhost:8025
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025"
+    networks:
+      - impulse
+
+volumes:
+  pgdata:
+
+networks:
+  impulse:
+    name: impulse

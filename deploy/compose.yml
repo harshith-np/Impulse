@@ -1,0 +1,31 @@
+# One Impulse environment. Run once per environment with its own project name and env file:
+#   docker compose -p impulse-dev --env-file env/dev.env up -d
+# Requires the shared stack (compose.infra.yml) to be up first; it owns the "impulse" network.
+services:
+  app:
+    image: ${IMAGE:-impulse:local}
+    build:
+      context: ..
+      args:
+        BUILD_SHA: ${BUILD_SHA:-local}
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Not read by the app until the PostgreSQL data layer lands (stage 2).
+      DATABASE_URL: postgres://${DB_USER}:${DB_PASSWORD}@postgres:5432/${DB_NAME}
+      SMTP_URL: smtp://mailpit:1025
+    ports:
+      # Loopback only: the app has no authentication yet.
+      - "127.0.0.1:${HOST_PORT}:3001"
+    volumes:
+      - data:/data
+    networks:
+      - impulse
+
+volumes:
+  data:
+
+networks:
+  impulse:
+    external: true

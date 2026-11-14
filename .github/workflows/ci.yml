@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  image:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build --build-arg BUILD_SHA=${{ github.sha }} -t impulse:ci .
+      - name: Start container and check health
+        run: |
+          docker run -d --name impulse -p 3001:3001 -e APP_ENV=ci impulse:ci
+          for i in $(seq 1 20); do
+            if curl -fsS http://localhost:3001/healthz; then exit 0; fi
+            sleep 1
+          done
+          docker logs impulse
+          exit 1

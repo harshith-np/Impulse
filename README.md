@@ -1,0 +1,105 @@
+# Impulse 4.1 — App + BFF
+
+The Impulse athlete management frontend (`web/src/App.jsx`, schema v4, **unmodified**) backed by a
+Fastify + TypeScript + Zod + SQLite (better-sqlite3, WAL) Backend-for-Frontend.
+
+## Run it
+
+```bash
+npm install
+```
+
+Development (BFF on :3001 with hot reload, Vite on :5173 proxying `/api`):
+
+```bash
+npm run dev
+```
+
+Production (one process; the BFF serves the built frontend at http://localhost:3001):
+
+```bash
+npm run build
+npm start
+```
+
+Tests (12 API tests covering every invariant below):
+
+```bash
+npm test
+```
+
+Data lives in `server/data/impulse.db` (override with `DB_PATH`). Back up that file, or use
+`GET /api/backup/export`.
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `PORT` | `3001` | BFF port |
+| `HOST` | `127.0.0.1` | Bind address. Loopback by default — **there is no authentication**, so only expose it on a network deliberately (behind a reverse proxy with auth). |
+| `DB_PATH` | `server/data/impulse.db` | SQLite file |
+| `CORS_ORIGIN` | _(none)_ | Comma-separated origins, only needed if the frontend is served from a different origin |
+| `STATIC_DIR` | `web/dist` | Built frontend to serve |
+| `VITE_BFF_URL` | _(same origin)_ | Frontend build-time BFF URL when on a different origin |
+
+## How it fits the frontend
+
+`App.jsx` already routes all persistence through `storageService`, which prefers `window.storage`.
+`web/src/storageBridge.js` installs a `window.storage` that talks to the BFF, imported in
+`main.jsx` before `App` — zero changes to the 24k-line component. If the BFF is unreachable,
+`storageService` falls back to localStorage exactly as it did before.
+
+The bridge **serializes writes per key**: the app fires `saveKey()` without awaiting, so without
+this, two quick saves of the same collection could arrive out of order and an older array could
+overwrite a newer one.
+
+## API
+
+### Phase 1 — key-value adapter (used by the UI)
+| Method | Path | |
+|---|---|---|
+| GET | `/api/storage/:key` | `{ value: "<json string>", updatedAt }` or 404 when missing |
+| PUT | `/api/storage/:key` | body `{ value: "<json string>" }` → `{ ok, durable, tier: "window-storage" }` |
+| DELETE | `/api/storage/:key` | `{ ok: true, error: null }` |
+
+Keys are allow-listed to the 19 `BACKUP_COLLECTION_KEYS` plus `recoverySnapshot:0..2`.
+Values are stored byte-for-byte, so legacy records such as `category: "Rotational"` are never rewritten.
+
+### Phase 2 — backup, migration, recovery snapshots
+| Method | Path | |
+|---|---|---|
+| GET | `/api/backup/export` | Full v4 backup (same shape as the UI's export) |
+| POST | `/api/backup/import` | Validate → migrate (pre-v4 → v4; rejects v>4) → re-validate → pre-import snapshot → full replacement, all in **one transaction**. `?allowCorruptOverwrite=true` only when current data is corrupt. |
+| GET | `/api/snapshots` | Slot status: `valid` / `missing` / `corrupt` |
+| POST | `/api/snapshots` | Snapshot current state into the first empty/corrupt slot, else the oldest |
+| GET | `/api/snapshots/:slot` | Validated + migrated payload of slot `0`/`1`/`2` |
+| POST | `/api/snapshots/:slot/restore` | Pre-restore snapshot + full replacement, atomically |
+| DELETE | `/api/snapshots/:slot` | Remove one slot |
+
+Snapshots use the same `recoverySnapshot:N` keys as the UI's Recovery Center, so both see the same slots.
+
+### Phase 3 — granular & transactional domain routes
+| Method | Path | |
+|---|---|---|
+| GET | `/api/collections/:collection[/:id]` | Read a collection or one record |
+| POST | `/api/collections/:collection` | Create, or merge if `id` exists |
+| PATCH | `/api/collections/:collection/:id` | Partial-form merge (`{...existing, ...incoming}`), `createdAt` preserved, `updatedAt` refreshed. For object collections (e.g. `testTypeOverrides`) merges into one entry. |
+| DELETE | `/api/collections/:collection/:id` | Deleting a linked `logs` entry also clears the execution's `linkedLoadLogId` |
+| POST | `/api/executions/upsert` | `executionType: "scheduled" \| "ad_hoc"`; enforces status gate, missed-reason, discomfort, ad-hoc date rules. Scheduled `prescriptionSnapshot` is frozen at creation. Converting to `missed` unlinks and deletes the linked load in the same transaction. |
+| POST / DELETE | `/api/executions/:id/link-load` | Create/refresh or remove the linked load log + link, atomically |
+| GET | `/api/executions/:id/delete-summary` | What a logical delete would affect |
+| DELETE | `/api/executions/:id?deleteLinkedLoad=true` | Deletes every raw record sharing the logical key; linked loads deleted or unlinked |
+
+`trainingExecutions` can't be written through the generic collection routes, only through `/api/executions`.
+
+## Things to know
+
+- **The running UI holds its own copy of state.** Server-side imports/restores and Phase 3
+  writes don't push to an open browser tab, and the tab's next save of that collection overwrites
+  them. After using those endpoints, reload the UI (responses include `reloadRequired: true`).
+  Phase 3 is the foundation for moving views off full-array writes; the UI doesn't call it yet.
+- **Scheduled execution creation needs the client's snapshot.** Building a `prescriptionSnapshot`
+  requires the UI's program/1RM resolution engine, so the `create` block carries it from the
+  client. The server validates the athlete and assignment, then freezes the snapshot and ignores
+  any later attempt to change it.
+- `linkedLoadLogId` can only change through the link-load endpoints, not through an upsert patch.
+- On a fresh database the browser console shows a 404 per collection on first load. That's the
+  "missing key" response the storage contract requires, not an error.

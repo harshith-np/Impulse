@@ -1,0 +1,45 @@
+// Phase 1: drop-in key-value adapter behind the frontend's window.storage bridge.
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import type { Store } from "../db.js";
+import { ALLOWED_STORAGE_KEYS } from "../domain/constants.js";
+
+const KeyParams = z.object({ key: z.string().min(1).max(64) });
+const PutBody = z.object({
+  value: z.string().refine((val) => {
+    try { JSON.parse(val); return true; } catch { return false; }
+  }, "Payload value must be valid serialized JSON"),
+});
+
+export async function storageRoutes(app: FastifyInstance, { store }: { store: Store }) {
+  // Reject unknown keys up front: the frontend only ever uses the 19 collections + 3 snapshot slots.
+  app.addHook("preHandler", async (request, reply) => {
+    const parsed = KeyParams.safeParse(request.params);
+    if (!parsed.success || !ALLOWED_STORAGE_KEYS.has(parsed.data.key)) {
+      return reply.code(400).send({ ok: false, durable: false, tier: "none", error: "Unknown storage key." });
+    }
+  });
+
+  app.get<{ Params: { key: string } }>("/api/storage/:key", async (request, reply) => {
+    const row = store.getRaw(request.params.key);
+    if (!row) return reply.code(404).send({ status: "missing", value: null });
+    // Raw string on purpose: the frontend does its own JSON.parse and reports "corrupt" itself.
+    return { value: row.value, updatedAt: row.updated_at };
+  });
+
+  app.put<{ Params: { key: string } }>("/api/storage/:key", async (request, reply) => {
+    const parsed = PutBody.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ ok: false, durable: false, tier: "none", error: parsed.error.issues[0]?.message || "Invalid JSON" });
+    }
+    // Stored verbatim (not re-serialized) so a "Rotational" legacy category or any other field
+    // is persisted byte-for-byte as the UI sent it.
+    const updatedAt = store.writeRaw(request.params.key, parsed.data.value);
+    return { ok: true, durable: true, tier: "window-storage", updatedAt, error: null };
+  });
+
+  app.delete<{ Params: { key: string } }>("/api/storage/:key", async (request) => {
+    store.remove(request.params.key);
+    return { ok: true, error: null };
+  });
+}
