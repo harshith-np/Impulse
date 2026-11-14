@@ -1,6 +1,10 @@
 # Reusable: deploys one image to one environment on the host over SSH.
 # Called by build.yml (dev) and promote.yml (uat, prod).
 #
+# After a successful deploy the image is stamped in the registry as <image>-<environment>
+# (e.g. impulse:sha-1a2b...-dev). promote.yml only sends an image to UAT if it carries the -dev
+# stamp, and to prod only with the -uat stamp, so a release must pass each stage in order.
+#
 # Repository secrets (set in stage 8, when the host exists):
 #   DEPLOY_HOST         host name or IP
 #   DEPLOY_USER         SSH user on the host
@@ -26,7 +30,7 @@ on:
 
 permissions:
   contents: read
-  packages: read
+  packages: write
 
 jobs:
   deploy:
@@ -51,6 +55,8 @@ jobs:
           COMMIT: ${{ inputs.build }}
         run: |
           if [ -z "$DEPLOY_HOST" ]; then
+            # Until a host exists the stage gate is "built, scanned and published"; the stamp below
+            # still records it so the order dev -> uat -> prod is enforced from day one.
             echo "::warning::No deploy host configured yet (stage 8). Would deploy $IMAGE to $ENVIRONMENT."
             exit 0
           fi
@@ -64,3 +70,14 @@ jobs:
              echo '$REGISTRY_TOKEN' | docker login ghcr.io -u '$REGISTRY_USER' --password-stdin >/dev/null;
              trap 'docker logout ghcr.io >/dev/null' EXIT;
              deploy/scripts/deploy.sh '$ENVIRONMENT' '$IMAGE' --expect-build '$BUILD'"
+
+      # Only reached when the deploy step succeeded (the host reported the expected build healthy,
+      # or no host is configured yet).
+      - name: Stamp the image as passed ${{ inputs.environment }}
+        env:
+          IMAGE: ${{ inputs.image }}
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker buildx imagetools create -t "$IMAGE-$ENVIRONMENT" "$IMAGE"
+          echo "Stamped $IMAGE-$ENVIRONMENT" >> "$GITHUB_STEP_SUMMARY"

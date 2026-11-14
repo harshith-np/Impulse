@@ -5,7 +5,10 @@
 #   git tag v4.2.0      && git push origin v4.2.0        -> tags the image as 4.2.0 (no deploy)
 #   Actions -> Promote -> Run workflow (version v4.2.0, target prod)  -> deploys to prod
 #
-# Prod only accepts a final version whose commit was released to UAT as an -rc tag first.
+# Each stage only accepts an image that succeeded in the stage before it:
+#   UAT  needs the image's dev deploy to have succeeded   (registry stamp <image>-dev)
+#   prod needs the image's UAT deploy to have succeeded   (registry stamp <image>-uat)
+# and prod only takes a final version (v4.2.0), never a release candidate.
 # Starting the workflow by hand needs write access to the repository: that is the approval step.
 name: Promote
 
@@ -63,9 +66,8 @@ jobs:
           else
             target="$REQUESTED"
           fi
-          if [[ "$target" == prod ]]; then
-            [[ $rc == false ]] || { echo "::error::Prod takes a final version (v4.2.0), not a release candidate"; exit 1; }
-            git tag --points-at "$sha" | grep -q -- '-rc\.' || { echo "::error::$VERSION was never released to UAT as an -rc tag"; exit 1; }
+          if [[ "$target" == prod && $rc == true ]]; then
+            echo "::error::Prod takes a final version (v4.2.0), not a release candidate"; exit 1
           fi
 
           repo="ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/impulse"
@@ -76,12 +78,24 @@ jobs:
             echo "repo=$repo"
           } >> "$GITHUB_OUTPUT"
           echo "### $VERSION → ${target:-no deployment} (commit ${sha:0:7})" >> "$GITHUB_STEP_SUMMARY"
-      - name: Tag the existing image with the version
+      # Checked before anything is tagged, so a refused promotion leaves no trace in the registry.
+      - name: Require the previous stage to have succeeded, then tag the image with the version
+        env:
+          IMAGE: ${{ steps.plan.outputs.image }}
+          TARGET: ${{ steps.plan.outputs.target }}
+          VERSION_TAG: ${{ steps.plan.outputs.repo }}:${{ github.event.inputs.version || github.ref_name }}
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker buildx imagetools inspect "${{ steps.plan.outputs.image }}" >/dev/null \
-            || { echo "::error::No image for this commit. Was it built by the Build workflow on main?"; exit 1; }
-          docker buildx imagetools create -t "${{ steps.plan.outputs.repo }}:${{ github.event.inputs.version || github.ref_name }}" "${{ steps.plan.outputs.image }}"
+          docker buildx imagetools inspect "$IMAGE" >/dev/null || { echo "::error::No image for this commit. Was it built by the Build workflow on main?"; exit 1; }
+          case "$TARGET" in uat) needed=dev ;; prod) needed=uat ;; *) needed="" ;; esac
+          if [ -n "$needed" ]; then
+            if ! docker buildx imagetools inspect "$IMAGE-$needed" >/dev/null 2>&1; then
+              echo "::error::This commit has not been deployed to $needed successfully, so it cannot go to $TARGET."
+              exit 1
+            fi
+            echo "Passed $needed: $IMAGE-$needed" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          docker buildx imagetools create -t "$VERSION_TAG" "$IMAGE"
 
   deploy:
     needs: resolve

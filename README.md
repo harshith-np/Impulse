@@ -103,8 +103,14 @@ One image is built per commit on `main` and promoted unchanged through the envir
 | Release | `git tag v4.2.0` on the same commit and push it | Image tagged `v4.2.0`; nothing deployed yet |
 | Production | Actions → Promote → Run workflow, version `v4.2.0`, target `prod` | Prod backup, deploy, health check |
 
-Prod only accepts a final version whose commit went to UAT as an `-rc` tag first. Running the
-workflow by hand needs write access to the repository; that is the approval step.
+Each stage only accepts what passed the stage before it. A successful deploy stamps the image in
+the registry (`sha-<commit>-dev`, `sha-<commit>-uat`, `sha-<commit>-prod`); Promote refuses to send a
+commit to UAT without its `-dev` stamp, or to prod without its `-uat` stamp. A failed deploy
+leaves no stamp, so a broken build cannot move forward. Prod only takes a final version, and
+running the workflow by hand needs write access to the repository; that is the approval step.
+
+Until the host exists (stage 8) deploy jobs skip, so a stamp means "built, scanned and
+published". Once it exists, a stamp means "deployed and reported healthy".
 
 On the host, `deploy/scripts/deploy.sh <env> <image>` does the work: pre-deploy backup (prod),
 pull, start, wait for `/healthz` to report the expected build, and **roll back to the previous
