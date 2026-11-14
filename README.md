@@ -92,6 +92,30 @@ npm run import:sqlite -w server -- path/to/impulse.db --name "My club"
   security enforces that scope independently of application code.
 - Writes to one organisation are serialised, so multi-collection operations stay atomic.
 
+## Backups and restore
+
+The shared stack (`compose.infra.yml`) runs a `backup` service that dumps every environment's
+database nightly at `BACKUP_HOUR` (UTC) into `deploy/backups/<env>/`, keeping nightly dumps for
+`BACKUP_KEEP_DAYS`. Other backups (manual, pre-restore, pre-deploy) are kept until removed.
+For an encrypted off-site copy see [deploy/backup-config/README.md](deploy/backup-config/README.md).
+
+| Script (run from the repository root) | |
+|---|---|
+| `deploy/scripts/backup.sh <dev|uat|prod|all> [label]` | Back up now |
+| `deploy/scripts/restore.sh <env> <file> [--yes] [--no-start]` | Replace an environment's database with a backup. Backs up the current data first; prod always asks you to type `prod`. |
+| `deploy/scripts/rehearse-restore.sh [env] [file]` | Restore into a temporary database and compare every table with the live one. Run monthly against prod. |
+| `deploy/scripts/seed-uat.sh` | Refresh UAT from a fresh prod backup with personal data removed. Set `SANITISE_TESTER_PASSWORD` so testers can sign in as `user-N@example.test`. |
+
+Sanitising renames users, organisations and athletes, clears contact details and free-text notes,
+coarsens dates of birth to 1 January, removes sessions, invitations, the audit log and recovery
+snapshots, and keeps all training numbers. It refuses to run when `APP_ENV=prod`.
+
+Dumps are taken as the `postgres` superuser: the app roles are subject to row-level security,
+so a dump made through them would contain no application data.
+
+Owners can delete their organisation (Members → Delete organisation, typing its name), which
+removes all of its data. Any member can export it first via `GET /api/backup/export`.
+
 ## Stale-write protection
 
 The UI saves whole collections, so two people (or two tabs) editing the same collection could

@@ -22,6 +22,25 @@ services:
     networks:
       - impulse
 
+  # Nightly pg_dump of every environment into ./backups, optional encrypted off-site copy.
+  backup:
+    build: ./backup
+    image: impulse-backup:local
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      BACKUP_HOUR: ${BACKUP_HOUR:-2}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      RCLONE_REMOTE: ${RCLONE_REMOTE:-}
+    volumes:
+      - ./backups:/backups
+      - ./backup-config:/config:ro
+    networks:
+      - impulse
+
   # Catches outgoing email in dev and UAT. Web UI on http://localhost:8025
   mailpit:
     image: axllent/mailpit:latest

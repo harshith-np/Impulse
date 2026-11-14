@@ -101,6 +101,20 @@ function MembersDialog({ me, onClose }) {
       form.reset();
     }, `Invitation sent to ${data.get("email")}.`);
   };
+  // Typing the name is the confirmation, so this cannot happen by a stray click.
+  const deleteOrganisation = () => {
+    const typed = window.prompt(`This permanently deletes ${me.organisation.name} and every athlete, programme and record in it. Members keep their accounts.
+
+Export a backup first if you may need the data.
+
+Type the organisation name to confirm:`);
+    if (typed === null) return;
+    act(async () => {
+      await api("DELETE", "/api/org", { confirmName: typed });
+      window.location.reload();
+    });
+  };
+
   const remove = (m) => {
     const self = m.userId === me.user.id;
     if (!window.confirm(self ? `Leave ${me.organisation.name}?` : `Remove ${m.name} from ${me.organisation.name}?`)) return;
@@ -160,6 +174,9 @@ function MembersDialog({ me, onClose }) {
                   <button className="ia-btn">Send invitation</button>
                 </form>
                 <p className="ia-hint">Owners manage members and can import or restore data. Coaches read and edit. Read-only members cannot change anything.</p>
+                <h3>Delete organisation</h3>
+                <p className="ia-hint">Removes this organisation and all of its data for everyone. This cannot be undone.</p>
+                <div><button className="ia-btn ia-btn-danger" onClick={deleteOrganisation}>Delete organisation…</button></div>
               </>
             )}
           </>

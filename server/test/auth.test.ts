@@ -252,3 +252,31 @@ test("security headers are set", async () => {
   assert.equal(res.headers["x-content-type-options"], "nosniff");
   assert.match(String(res.headers["content-security-policy"]), /frame-ancestors 'none'/);
 });
+
+test("deleting an organisation removes all its data but keeps members' accounts", async () => {
+  const owner = await signup("deleter", "Doomed club");
+  const coach = await inviteAndJoin(owner.cookies, "bystander", "coach");
+  await putKey(owner.cookies, "athletes", [{ id: "a1" }]);
+  const orgId = (await call(owner.cookies, "GET", "/api/auth/me")).json().organisation.id;
+
+  assert.equal((await call(coach.cookies, "DELETE", "/api/org", { confirmName: "Doomed club" })).statusCode, 403);
+  assert.equal((await call(owner.cookies, "DELETE", "/api/org", { confirmName: "wrong" })).statusCode, 400);
+  assert.equal((await call(owner.cookies, "DELETE", "/api/org", { confirmName: "Doomed club" })).statusCode, 200);
+
+  assert.equal((await db.pool.query("SELECT 1 FROM organisations WHERE id = $1", [orgId])).rowCount, 0);
+  assert.equal((await db.pool.query("SELECT 1 FROM memberships WHERE organisation_id = $1", [orgId])).rowCount, 0);
+  // kv_store rows went with it (checked from inside that organisation's row-level-security scope).
+  const client = await db.pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT set_config('app.org_id', $1, true)", [orgId]);
+    assert.equal((await client.query("SELECT count(*)::int AS n FROM kv_store")).rows[0].n, 0);
+    await client.query("ROLLBACK");
+  } finally { client.release(); }
+
+  // Both people can still sign in; neither has an organisation now.
+  for (const c of [owner, coach]) {
+    const me = (await call(c.cookies, "GET", "/api/auth/me")).json();
+    assert.equal(me.organisation, null);
+  }
+});

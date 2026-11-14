@@ -31,6 +31,8 @@ export const AUTH_CSS = `
 .ia-btn { font: inherit; font-weight: 600; font-size: 15px; color: #fff; background: #F97316; border: 0; border-radius: 8px; padding: 11px 16px; cursor: pointer; }
 .ia-btn:hover { background: #EA6A0C; }
 .ia-btn:disabled { opacity: 0.6; cursor: default; }
+.ia-btn-danger { background: #B91C1C; padding: 8px 14px; font-size: 14px; }
+.ia-btn-danger:hover { background: #991B1B; }
 
 .ia-links { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
 .ia-links button { font: inherit; font-size: 13px; color: #C2410C; background: none; border: 0; padding: 4px 0; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }

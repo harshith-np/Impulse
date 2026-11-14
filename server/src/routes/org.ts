@@ -52,6 +52,17 @@ export async function orgRoutes(app: FastifyInstance, { accounts, mailer, public
     return { ok: true };
   });
 
+  // Deletes the organisation and every record in it. The caller must type the organisation's
+  // name, so it cannot happen by a stray click or request.
+  app.delete("/api/org", async (request) => {
+    const s = owner(request);
+    const { confirmName } = z.object({ confirmName: z.string() }).parse(request.body ?? {});
+    if (confirmName.trim() !== s.orgName) throw new DomainError(400, "Type the organisation's exact name to confirm.");
+    await accounts.audit(s.orgId, s.userId, "organisation_deleted", { name: s.orgName });
+    await accounts.deleteOrganisation(s.orgId);
+    return { ok: true };
+  });
+
   app.post("/api/org/invitations", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (request, reply) => {
     const s = owner(request);
     const body = InviteBody.parse(request.body);

@@ -165,6 +165,12 @@ export function createAccounts(pool: pg.Pool) {
       });
     },
 
+    // Permanently deletes the organisation and, through foreign keys, all its data, memberships
+    // and invitations. Members' accounts remain; their sessions fall back to another organisation.
+    async deleteOrganisation(orgId: string) {
+      await pool.query("DELETE FROM organisations WHERE id = $1", [orgId]);
+    },
+
     async renameOrganisation(orgId: string, name: string) {
       await pool.query("UPDATE organisations SET name = $2 WHERE id = $1", [orgId, name.trim()]);
     },

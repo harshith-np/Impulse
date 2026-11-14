@@ -182,3 +182,22 @@ test("organisations are isolated, and a backup exported from one imports into an
   await openAthletes(page);
   await expect(page.getByText("Only In A").first()).toBeVisible();
 });
+
+test("an owner can delete their organisation after typing its name", async ({ page }) => {
+  const { organisation } = await signUp(page, "leaving");
+  await openAthletes(page);
+  await addAthlete(page, "Goes Away");
+  await expect(page.getByText("Goes Away").first()).toBeVisible();
+
+  await accountButton(page).click();
+  await page.getByRole("menuitem", { name: "Members" }).click();
+  const dialog = page.getByRole("dialog", { name: "Members" });
+  page.once("dialog", (d) => d.accept("not the name"));
+  await dialog.getByRole("button", { name: "Delete organisation…" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("exact name");
+
+  page.once("dialog", (d) => d.accept(organisation));
+  await dialog.getByRole("button", { name: "Delete organisation…" }).click();
+  await expect(page.getByRole("heading", { name: "Create an organisation" })).toBeVisible();
+  expect((await page.request.get("/api/storage/athletes")).status()).toBe(403);
+});
