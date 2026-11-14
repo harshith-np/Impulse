@@ -1,7 +1,7 @@
 // Phase 2: full-state export/import and the 3-slot Recovery Snapshot engine.
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import type { Store } from "../db.js";
+import type { Db, Store } from "../db.js";
 import { RECOVERY_SNAPSHOT_SLOTS } from "../domain/constants.js";
 import {
   DomainError, applyPayloadToPrimaryState, createRecoverySnapshot, findCorruptKeys,
@@ -26,9 +26,9 @@ function snapshotBeforeReplace(store: Store, allowCorruptOverwrite: boolean) {
   return createRecoverySnapshot(store);
 }
 
-export async function backupRoutes(app: FastifyInstance, { store }: { store: Store }) {
-  app.get("/api/backup/export", async (_request, reply) => {
-    const payload = readCurrentState(store);
+export async function backupRoutes(app: FastifyInstance, { db }: { db: Db }) {
+  app.get("/api/backup/export", async (request, reply) => {
+    const payload = await db.withOrg(request.orgId, readCurrentState);
     const stamp = String(payload.exportedAt).slice(0, 10);
     reply.header("Content-Disposition", `attachment; filename="impulse-backup-${stamp}.json"`);
     return payload;
@@ -40,7 +40,7 @@ export async function backupRoutes(app: FastifyInstance, { store }: { store: Sto
     if (!prepared.ok) return reply.code(422).send({ ok: false, error: prepared.error, errors: prepared.errors });
     // Snapshot + full replacement in ONE transaction: if anything throws, neither the snapshot
     // slot nor any primary collection changes — never a hybrid dataset.
-    const snapshot = store.tx(() => {
+    const snapshot = await db.withOrg(request.orgId, (store) => {
       const snap = snapshotBeforeReplace(store, query.allowCorruptOverwrite === "true");
       applyPayloadToPrimaryState(store, prepared.payload);
       return snap;
@@ -48,21 +48,21 @@ export async function backupRoutes(app: FastifyInstance, { store }: { store: Sto
     return { ok: true, fromVersion: prepared.fromVersion, preImportSnapshot: snapshot, reloadRequired: true };
   });
 
-  app.get("/api/snapshots", async () => ({ slots: listRecoverySnapshots(store) }));
+  app.get("/api/snapshots", async (request) => ({ slots: await db.withOrg(request.orgId, listRecoverySnapshots) }));
 
-  app.post("/api/snapshots", async (_request, reply) => {
-    const result = store.tx(() => createRecoverySnapshot(store));
+  app.post("/api/snapshots", async (request, reply) => {
+    const result = await db.withOrg(request.orgId, (store) => createRecoverySnapshot(store));
     return reply.code(201).send(result);
   });
 
   app.get<{ Params: { slot: string } }>("/api/snapshots/:slot", async (request) => {
     const { slot } = SlotParams.parse(request.params);
-    return prepareRecoverySnapshot(store, RECOVERY_SNAPSHOT_SLOTS[Number(slot)]);
+    return db.withOrg(request.orgId, (store) => prepareRecoverySnapshot(store, RECOVERY_SNAPSHOT_SLOTS[Number(slot)]));
   });
 
   app.delete<{ Params: { slot: string } }>("/api/snapshots/:slot", async (request) => {
     const { slot } = SlotParams.parse(request.params);
-    store.remove(RECOVERY_SNAPSHOT_SLOTS[Number(slot)]);
+    await db.remove(request.orgId, RECOVERY_SNAPSHOT_SLOTS[Number(slot)]);
     return { ok: true };
   });
 
@@ -70,7 +70,7 @@ export async function backupRoutes(app: FastifyInstance, { store }: { store: Sto
     const { slot } = SlotParams.parse(request.params);
     const query = ImportQuery.parse(request.query);
     const slotKey = RECOVERY_SNAPSHOT_SLOTS[Number(slot)];
-    return store.tx(() => {
+    return db.withOrg(request.orgId, (store) => {
       // Read the chosen slot into memory BEFORE snapshotting current state — the pre-restore
       // snapshot may legitimately rotate into this very slot.
       const { payload, fromVersion } = prepareRecoverySnapshot(store, slotKey);

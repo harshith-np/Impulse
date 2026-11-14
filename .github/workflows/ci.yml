@@ -15,6 +15,16 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -35,7 +45,11 @@ jobs:
         run: docker build --build-arg BUILD_SHA=${{ github.sha }} -t impulse:ci .
       - name: Start container and check health
         run: |
-          docker run -d --name impulse -p 3001:3001 -e APP_ENV=ci impulse:ci
+          docker network create ci
+          docker run -d --name pg --network ci -e POSTGRES_PASSWORD=ci postgres:17-alpine
+          until docker exec pg pg_isready -U postgres; do sleep 1; done
+          docker run -d --name impulse --network ci -p 3001:3001 -e APP_ENV=ci \
+            -e DATABASE_URL=postgres://postgres:ci@pg:5432/postgres impulse:ci
           for i in $(seq 1 20); do
             if curl -fsS http://localhost:3001/healthz; then exit 0; fi
             sleep 1

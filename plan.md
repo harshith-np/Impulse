@@ -63,14 +63,15 @@ users         (id, email UNIQUE, password_hash, name, created_at)
 memberships   (organisation_id, user_id, role, PRIMARY KEY (organisation_id, user_id))
 invitations   (id, organisation_id, email, role, token_hash, expires_at)
 sessions      (id, user_id, organisation_id, expires_at)
-kv_store      (organisation_id, key, value JSONB, version BIGINT, updated_at, updated_by,
+kv_store      (organisation_id, key, value TEXT, version BIGINT, updated_at, updated_by,
                PRIMARY KEY (organisation_id, key))
 audit_log     (id, organisation_id, user_id, action, key, at)
 ```
 
 - Every data query filters by `organisation_id`, and PostgreSQL **row-level security** enforces
   the same rule a second time in the database.
-- Legacy values are still stored without rewriting (`category: "Rotational"` is preserved).
+- `value` is TEXT rather than JSONB so legacy values are stored byte-for-byte without
+  normalisation (`category: "Rotational"` is preserved).
 - Recovery snapshots stay as `recoverySnapshot:0..2` keys, now per organisation.
 - Import, restore and the execution/load-log routes keep their single-transaction guarantees.
 
@@ -123,11 +124,11 @@ Browser ──HTTPS──> Caddy (TLS, routing by hostname)
 |---|---|---|
 | Frontend | React 18, Vite, Recharts, lucide-react, SheetJS | Open source |
 | Backend | Node.js LTS, Fastify, TypeScript, Zod | Open source |
-| Database | PostgreSQL 17, `pg` driver, Kysely query builder and migrations | Open source |
+| Database | PostgreSQL 17, `pg` driver, plain SQL migration files | Open source |
 | Packaging | Docker, Docker Compose | Open source |
 | Proxy / TLS | Caddy + Let's Encrypt | Open source, free |
 | Source control, CI/CD | GitHub, GitHub Actions, GHCR | Free tier |
-| Tests | `node:test`, Testcontainers (real PostgreSQL in tests), Playwright, ESLint, `tsc` | Open source |
+| Tests | `node:test` against a throwaway PostgreSQL container, Playwright, ESLint, `tsc` | Open source |
 | Security | gitleaks, `npm audit`, Trivy, Dependabot | Open source / free |
 | Backups | `pg_dump` nightly + pgBackRest WAL archiving to an S3-compatible bucket | Open source; bucket on a free tier |
 | Email | SMTP provider free tier in prod; Mailpit in dev/UAT | Free / open source |
@@ -233,7 +234,7 @@ feature/* ──PR──> main ──auto──> dev
 
 ### Database migrations
 
-- Forward-only SQL files, applied by the deploy script before the new container starts.
+- Forward-only SQL files, applied by the app at startup under an advisory lock.
 - **Expand, then contract:** a release may add tables or columns but must not remove anything the
   previous release still reads. Removal happens one release later. This keeps image rollback safe
   without restoring the database.
@@ -266,6 +267,8 @@ VM is no longer enough. The image-promotion model in section 6 carries over unch
 ---
 
 ## 9. Staged build order
+
+Progress: stage 1 and stage 2 complete (2026-11-14).
 
 ### Stage 1 — Foundation (local only)
 

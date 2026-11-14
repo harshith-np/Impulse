@@ -24,16 +24,14 @@ FROM node:24-bookworm-slim
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3001 \
-    DB_PATH=/data/impulse.db \
     STATIC_DIR=/app/web/dist
 WORKDIR /app
 COPY --from=deps /app/node_modules node_modules
 COPY --from=deps /app/package.json package.json
 COPY --from=build /app/server/package.json server/package.json
 COPY --from=build /app/server/dist server/dist
+COPY server/migrations server/migrations
 COPY --from=build /app/web/dist web/dist
-RUN mkdir -p /data && chown node:node /data
-VOLUME /data
 USER node
 ARG BUILD_SHA=dev
 ENV BUILD_SHA=$BUILD_SHA

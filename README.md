@@ -1,7 +1,8 @@
 # Impulse 4.1 — App + BFF
 
 The Impulse athlete management frontend (`web/src/App.jsx`, schema v4, **unmodified**) backed by a
-Fastify + TypeScript + Zod + SQLite (better-sqlite3, WAL) Backend-for-Frontend.
+Fastify + TypeScript + Zod + PostgreSQL Backend-for-Frontend. Data is stored per organisation and
+isolated by row-level security. See [plan.md](plan.md) for the delivery plan.
 
 ## Run it
 
@@ -9,36 +10,60 @@ Fastify + TypeScript + Zod + SQLite (better-sqlite3, WAL) Backend-for-Frontend.
 npm install
 ```
 
-Development (BFF on :3001 with hot reload, Vite on :5173 proxying `/api`):
+PostgreSQL and Mailpit (once; copy `deploy/env/*.env.example` to `*.env` and set passwords first):
+
+```bash
+docker compose -p impulse-infra -f deploy/compose.infra.yml --env-file deploy/env/infra.env up -d
+```
+
+Development (BFF on :3001 with hot reload, Vite on :5173 proxying `/api`). Copy
+`server/.env.example` to `server/.env` and set the dev database password:
 
 ```bash
 npm run dev
 ```
 
-Production (one process; the BFF serves the built frontend at http://localhost:3001):
+Deployed-style environments in Docker (dev 3101, UAT 3102, prod 3103):
 
 ```bash
-npm run build
-npm start
+docker compose -p impulse-dev -f deploy/compose.yml --env-file deploy/env/dev.env up -d --build
 ```
 
-Tests (12 API tests covering every invariant below):
+Tests need a throwaway PostgreSQL on port 5433:
+
+```bash
+npm run test:db -w server
+```
 
 ```bash
 npm test
 ```
 
-Data lives in `server/data/impulse.db` (override with `DB_PATH`). Back up that file, or use
-`GET /api/backup/export`.
+Import an old SQLite database (pre-PostgreSQL builds) into a new organisation:
+
+```bash
+npm run import:sqlite -w server -- path/to/impulse.db --name "My club"
+```
 
 | Env var | Default | Purpose |
 |---|---|---|
+| `DATABASE_URL` | _(required)_ | PostgreSQL connection string. Use a non-superuser role: superusers bypass row-level security. |
 | `PORT` | `3001` | BFF port |
-| `HOST` | `127.0.0.1` | Bind address. Loopback by default — **there is no authentication**, so only expose it on a network deliberately (behind a reverse proxy with auth). |
-| `DB_PATH` | `server/data/impulse.db` | SQLite file |
-| `CORS_ORIGIN` | _(none)_ | Comma-separated origins, only needed if the frontend is served from a different origin |
+| `HOST` | `127.0.0.1` | Bind address. Loopback by default — **there is no authentication yet**. |
+| `APP_ENV` | `local` | Reported by `/healthz` |
+| `CORS_ORIGIN` | _(none)_ | Comma-separated origins, only if the frontend is on a different origin |
 | `STATIC_DIR` | `web/dist` | Built frontend to serve |
 | `VITE_BFF_URL` | _(same origin)_ | Frontend build-time BFF URL when on a different origin |
+
+## Data model
+
+- `organisations` own all data. `kv_store (organisation_id, key, value, version, updated_at)` holds
+  one row per collection per organisation; `value` is the JSON text exactly as the UI sent it.
+- Schema migrations are SQL files in `server/migrations`, applied automatically at startup.
+- Every data statement runs in a transaction scoped to one organisation; PostgreSQL row-level
+  security enforces that scope independently of application code.
+- Writes to one organisation are serialised, so multi-collection operations stay atomic.
+- Until accounts exist (stage 3) every request maps to one default organisation.
 
 ## How it fits the frontend
 

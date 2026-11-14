@@ -1,24 +1,31 @@
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
 import fastifyStatic from "@fastify/static";
 import fs from "node:fs";
 import { ZodError } from "zod";
-import type { Store } from "./db.js";
-import { APP_VERSION, SCHEMA_VERSION } from "./domain/constants.js";
+import type { Db } from "./db.js";
+import { APP_VERSION, DEFAULT_ORG_ID, SCHEMA_VERSION } from "./domain/constants.js";
 import { DomainError } from "./domain/state.js";
 import { backupRoutes } from "./routes/backup.js";
 import { collectionRoutes } from "./routes/collections.js";
 import { executionRoutes } from "./routes/executions.js";
 import { storageRoutes } from "./routes/storage.js";
 
+declare module "fastify" {
+  interface FastifyRequest { orgId: string }
+}
+
 export interface AppOptions {
-  store: Store;
+  db: Db;
+  // Which organisation a request acts on. Defaults to the single default organisation;
+  // replaced by the session's organisation once accounts exist.
+  resolveOrg?: (request: FastifyRequest) => string | Promise<string>;
   logger?: boolean;
   corsOrigins?: string[];
   staticDir?: string | null;
 }
 
-export async function buildApp({ store, logger = true, corsOrigins = [], staticDir = null }: AppOptions): Promise<FastifyInstance> {
+export async function buildApp({ db, resolveOrg = () => DEFAULT_ORG_ID, logger = true, corsOrigins = [], staticDir = null }: AppOptions): Promise<FastifyInstance> {
   const app = Fastify({ logger, bodyLimit: 50 * 1024 * 1024 }); // 50MB: full-state backups and snapshots
 
   if (corsOrigins.length) {
@@ -35,7 +42,7 @@ export async function buildApp({ store, logger = true, corsOrigins = [], staticD
   });
 
   const health = async () => {
-    store.db.prepare("SELECT 1").get();
+    await db.ping();
     return {
       ok: true, app: "Impulse", appVersion: APP_VERSION, schemaVersion: SCHEMA_VERSION,
       env: process.env.APP_ENV || "local", build: process.env.BUILD_SHA || "dev",
@@ -45,11 +52,17 @@ export async function buildApp({ store, logger = true, corsOrigins = [], staticD
   // Unprefixed alias for container health checks and uptime monitors.
   app.get("/healthz", health);
 
+  // Every data route is scoped to exactly one organisation, decided here and nowhere else.
+  app.decorateRequest("orgId", "");
+  app.addHook("onRequest", async (request) => {
+    if (request.url.startsWith("/api/")) request.orgId = await resolveOrg(request);
+  });
+
   // Each plugin gets its own encapsulated scope so the storage key-guard hook stays local.
-  await app.register(storageRoutes, { store });
-  await app.register(backupRoutes, { store });
-  await app.register(collectionRoutes, { store });
-  await app.register(executionRoutes, { store });
+  await app.register(storageRoutes, { db });
+  await app.register(backupRoutes, { db });
+  await app.register(collectionRoutes, { db });
+  await app.register(executionRoutes, { db });
 
   // Production: serve the built frontend from the same origin (no CORS needed).
   if (staticDir && fs.existsSync(staticDir)) {

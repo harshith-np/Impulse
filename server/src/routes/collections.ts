@@ -1,8 +1,8 @@
-// Phase 3a: granular collection CRUD with mergeRecord semantics. Each write is a single SQLite
+// Phase 3a: granular collection CRUD with mergeRecord semantics. Each write is a single database
 // transaction (read array -> modify -> write), so concurrent requests can't interleave.
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import type { Store } from "../db.js";
+import type { Db, Store } from "../db.js";
 import { ARRAY_COLLECTION_KEYS, OBJECT_COLLECTION_KEYS } from "../domain/constants.js";
 import { mergeRecord, uid, withTimestamps, type Rec } from "../domain/records.js";
 import { DomainError } from "../domain/state.js";
@@ -38,22 +38,24 @@ function resolveCollection(params: unknown, { forWrite }: { forWrite: boolean })
   return { ...p, kind: isArray ? ("array" as const) : ("object" as const) };
 }
 
-export async function collectionRoutes(app: FastifyInstance, { store }: { store: Store }) {
+export async function collectionRoutes(app: FastifyInstance, { db }: { db: Db }) {
   app.get("/api/collections/:collection", async (request) => {
     const c = resolveCollection(request.params, { forWrite: false });
-    return c.kind === "array" ? readArray(store, c.collection) : readObject(store, c.collection) ?? {};
+    return db.withOrg(request.orgId, (store) => (c.kind === "array" ? readArray(store, c.collection) : readObject(store, c.collection) ?? {}));
   });
 
   app.get("/api/collections/:collection/:id", async (request) => {
     const c = resolveCollection(request.params, { forWrite: false });
-    if (c.kind === "array") {
-      const rec = readArray(store, c.collection).find((r) => r.id === c.id);
-      if (!rec) throw new DomainError(404, "Record not found.");
-      return rec;
-    }
-    const obj = readObject(store, c.collection) ?? {};
-    if (!(c.id! in obj)) throw new DomainError(404, "Entry not found.");
-    return obj[c.id!];
+    return db.withOrg(request.orgId, (store) => {
+      if (c.kind === "array") {
+        const rec = readArray(store, c.collection).find((r) => r.id === c.id);
+        if (!rec) throw new DomainError(404, "Record not found.");
+        return rec;
+      }
+      const obj = readObject(store, c.collection) ?? {};
+      if (!(c.id! in obj)) throw new DomainError(404, "Entry not found.");
+      return obj[c.id!];
+    });
   });
 
   // Create-or-merge. A body without an id is a new record.
@@ -62,7 +64,7 @@ export async function collectionRoutes(app: FastifyInstance, { store }: { store:
     if (c.kind !== "array") throw new DomainError(405, "Use PATCH /api/collections/:collection/:key for object collections.");
     const body = RecordBody.parse(request.body);
     const incoming: Rec = { ...body, id: typeof body.id === "string" && body.id ? body.id : uid() };
-    const result = store.tx(() => {
+    const result = await db.withOrg(request.orgId, (store) => {
       const list = readArray(store, c.collection);
       const { record, isNew } = mergeRecord(list, incoming);
       store.write(c.collection, isNew ? [record, ...list] : list.map((r) => (r.id === record.id ? record : r)));
@@ -76,7 +78,7 @@ export async function collectionRoutes(app: FastifyInstance, { store }: { store:
   app.patch("/api/collections/:collection/:id", async (request) => {
     const c = resolveCollection(request.params, { forWrite: true });
     const body = RecordBody.parse(request.body);
-    return store.tx(() => {
+    return db.withOrg(request.orgId, (store) => {
       if (c.kind === "array") {
         const list = readArray(store, c.collection);
         if (!list.some((r) => r.id === c.id)) throw new DomainError(404, "Record not found.");
@@ -94,7 +96,7 @@ export async function collectionRoutes(app: FastifyInstance, { store }: { store:
 
   app.delete("/api/collections/:collection/:id", async (request) => {
     const c = resolveCollection(request.params, { forWrite: true });
-    return store.tx(() => {
+    return db.withOrg(request.orgId, (store) => {
       if (c.kind === "object") {
         const obj = { ...(readObject(store, c.collection) ?? {}) };
         if (!(c.id! in obj)) throw new DomainError(404, "Entry not found.");

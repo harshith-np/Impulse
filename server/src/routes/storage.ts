@@ -1,7 +1,7 @@
 // Phase 1: drop-in key-value adapter behind the frontend's window.storage bridge.
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import type { Store } from "../db.js";
+import type { Db } from "../db.js";
 import { ALLOWED_STORAGE_KEYS } from "../domain/constants.js";
 
 const KeyParams = z.object({ key: z.string().min(1).max(64) });
@@ -11,7 +11,7 @@ const PutBody = z.object({
   }, "Payload value must be valid serialized JSON"),
 });
 
-export async function storageRoutes(app: FastifyInstance, { store }: { store: Store }) {
+export async function storageRoutes(app: FastifyInstance, { db }: { db: Db }) {
   // Reject unknown keys up front: the frontend only ever uses the 19 collections + 3 snapshot slots.
   app.addHook("preHandler", async (request, reply) => {
     const parsed = KeyParams.safeParse(request.params);
@@ -21,10 +21,10 @@ export async function storageRoutes(app: FastifyInstance, { store }: { store: St
   });
 
   app.get<{ Params: { key: string } }>("/api/storage/:key", async (request, reply) => {
-    const row = store.getRaw(request.params.key);
+    const row = await db.getRaw(request.orgId, request.params.key);
     if (!row) return reply.code(404).send({ status: "missing", value: null });
     // Raw string on purpose: the frontend does its own JSON.parse and reports "corrupt" itself.
-    return { value: row.value, updatedAt: row.updated_at };
+    return { value: row.value, updatedAt: row.updatedAt, version: row.version };
   });
 
   app.put<{ Params: { key: string } }>("/api/storage/:key", async (request, reply) => {
@@ -34,12 +34,12 @@ export async function storageRoutes(app: FastifyInstance, { store }: { store: St
     }
     // Stored verbatim (not re-serialized) so a "Rotational" legacy category or any other field
     // is persisted byte-for-byte as the UI sent it.
-    const updatedAt = store.writeRaw(request.params.key, parsed.data.value);
-    return { ok: true, durable: true, tier: "window-storage", updatedAt, error: null };
+    const { updatedAt, version } = await db.putRaw(request.orgId, request.params.key, parsed.data.value);
+    return { ok: true, durable: true, tier: "window-storage", updatedAt, version, error: null };
   });
 
   app.delete<{ Params: { key: string } }>("/api/storage/:key", async (request) => {
-    store.remove(request.params.key);
+    await db.remove(request.orgId, request.params.key);
     return { ok: true, error: null };
   });
 }

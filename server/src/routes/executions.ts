@@ -2,7 +2,7 @@
 // touches both trainingExecutions and logs commits them in one SQLite transaction.
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import type { Store } from "../db.js";
+import type { Db, Store } from "../db.js";
 import {
   buildLoadLogFromExecution, deleteTrainingExecutionSafely, enforceMissedUnlink, getLogicalExecutionDeleteSummary,
   isExecutionLoadLinkable, todayDateOnly, upsertAdHocExecution, upsertScheduledExecution, type Execution, type LoadLog,
@@ -50,12 +50,12 @@ function requireExecution(executions: Execution[], id: string) {
   return e;
 }
 
-export async function executionRoutes(app: FastifyInstance, { store }: { store: Store }) {
-  app.get("/api/executions", async () => executionsOf(store));
+export async function executionRoutes(app: FastifyInstance, { db }: { db: Db }) {
+  app.get("/api/executions", async (request) => db.withOrg(request.orgId, executionsOf));
 
   app.post("/api/executions/upsert", async (request, reply) => {
     const body = UpsertBody.parse(request.body);
-    const result = store.tx(() => {
+    const result = await db.withOrg(request.orgId, (store) => {
       const executions = executionsOf(store);
       const athletes = readArray(store, "athletes");
       if (!athletes.some((a) => a.id === body.athleteId)) throw new DomainError(422, "Athlete not found.");
@@ -85,7 +85,7 @@ export async function executionRoutes(app: FastifyInstance, { store }: { store: 
   // saveExecutionToLoad: creates or refreshes the linked log, and sets the forward link, atomically.
   app.post("/api/executions/:id/link-load", async (request) => {
     const { id } = IdParams.parse(request.params);
-    return store.tx(() => {
+    return db.withOrg(request.orgId, (store) => {
       const executions = executionsOf(store);
       const logs = logsOf(store);
       const execution = requireExecution(executions, id);
@@ -104,7 +104,7 @@ export async function executionRoutes(app: FastifyInstance, { store }: { store: 
   // removeExecutionLinkedLoad: deletes the linked log and clears the forward link atomically.
   app.delete("/api/executions/:id/link-load", async (request) => {
     const { id } = IdParams.parse(request.params);
-    return store.tx(() => {
+    return db.withOrg(request.orgId, (store) => {
       const executions = executionsOf(store);
       const execution = requireExecution(executions, id);
       const removedLogId = execution.linkedLoadLogId || null;
@@ -117,15 +117,17 @@ export async function executionRoutes(app: FastifyInstance, { store }: { store: 
 
   app.get("/api/executions/:id/delete-summary", async (request) => {
     const { id } = IdParams.parse(request.params);
-    const executions = executionsOf(store);
-    requireExecution(executions, id);
-    return getLogicalExecutionDeleteSummary(id, executions, logsOf(store));
+    return db.withOrg(request.orgId, (store) => {
+      const executions = executionsOf(store);
+      requireExecution(executions, id);
+      return getLogicalExecutionDeleteSummary(id, executions, logsOf(store));
+    });
   });
 
   app.delete("/api/executions/:id", async (request) => {
     const { id } = IdParams.parse(request.params);
     const { deleteLinkedLoad } = DeleteQuery.parse(request.query);
-    return store.tx(() => {
+    return db.withOrg(request.orgId, (store) => {
       const result = deleteTrainingExecutionSafely(id, deleteLinkedLoad === "true", executionsOf(store), logsOf(store));
       if ("error" in result) throw new DomainError(404, result.error);
       store.write("trainingExecutions", result.executions);

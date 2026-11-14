@@ -1,20 +1,28 @@
-import { test, beforeEach, afterEach } from "node:test";
+import { test, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/app.js";
-import { openStore, type Store } from "../src/db.js";
+import { openDb, type Db } from "../src/db.js";
+import { migrate } from "../src/migrate.js";
+import { testDatabaseUrl } from "./helpers/db.js";
 
-let store: Store;
+let db: Db;
+let orgId: string;
 let app: FastifyInstance;
 
+before(async () => {
+  db = openDb(await testDatabaseUrl());
+  await migrate(db.pool);
+});
+after(async () => { await db.close(); });
+
+// Every test gets a brand-new organisation, so tests never see each other's data. A request
+// can act as another organisation by sending x-test-org (test-only resolver).
 beforeEach(async () => {
-  store = openStore(":memory:");
-  app = await buildApp({ store, logger: false });
+  orgId = await db.createOrganisation("test");
+  app = await buildApp({ db, logger: false, resolveOrg: (request) => (request.headers["x-test-org"] as string) || orgId });
 });
-afterEach(async () => {
-  await app.close();
-  store.close();
-});
+afterEach(async () => { await app.close(); });
 
 const put = (key: string, value: unknown) =>
   app.inject({ method: "PUT", url: `/api/storage/${encodeURIComponent(key)}`, payload: { value: JSON.stringify(value) } });
@@ -77,7 +85,7 @@ test("import: rejects future schema and invalid payloads without touching data",
 });
 
 test("import: refuses to overwrite corrupt data unless explicitly allowed", async () => {
-  store.writeRaw("logs", "{corrupt");
+  await db.putRaw(orgId, "logs", "{corrupt");
   const body = { athletes: [], programs: [], logs: [] };
   assert.equal((await app.inject({ method: "POST", url: "/api/backup/import", payload: body })).statusCode, 409);
   const forced = await app.inject({ method: "POST", url: "/api/backup/import?allowCorruptOverwrite=true", payload: body });
@@ -97,7 +105,7 @@ test("snapshots: fill empty slots, then rotate oldest; restore round-trips", asy
   }
   assert.deepEqual(slots, ["recoverySnapshot:0", "recoverySnapshot:1", "recoverySnapshot:2", "recoverySnapshot:0"]);
 
-  store.writeRaw("recoverySnapshot:1", "garbage");
+  await db.putRaw(orgId, "recoverySnapshot:1", "garbage");
   const list = (await app.inject({ method: "GET", url: "/api/snapshots" })).json().slots;
   assert.equal(list[1].status, "corrupt");
   assert.equal((await app.inject({ method: "POST", url: "/api/snapshots" })).json().slotKey, "recoverySnapshot:1"); // heals corrupt slot
@@ -227,4 +235,75 @@ test("healthz reports version and environment", async () => {
   assert.equal(body.ok, true);
   assert.equal(body.schemaVersion, 4);
   assert.equal(typeof body.env, "string");
+});
+
+// ---------- Multi-tenancy ----------
+test("isolation: one organisation can never read or change another's data", async () => {
+  const other = await db.createOrganisation("other");
+  const asOther = { "x-test-org": other };
+  await put("athletes", [{ id: "a1", name: "Mine" }]);
+  await put("programs", []);
+  await put("logs", []);
+
+  // Key-value, collection, execution and export routes all see an empty organisation.
+  assert.equal((await app.inject({ method: "GET", url: "/api/storage/athletes", headers: asOther })).statusCode, 404);
+  assert.deepEqual((await app.inject({ method: "GET", url: "/api/collections/athletes", headers: asOther })).json(), []);
+  assert.equal((await app.inject({ method: "GET", url: "/api/collections/athletes/a1", headers: asOther })).statusCode, 404);
+  assert.deepEqual((await app.inject({ method: "GET", url: "/api/executions", headers: asOther })).json(), []);
+  assert.deepEqual((await app.inject({ method: "GET", url: "/api/backup/export", headers: asOther })).json().athletes, []);
+
+  // Writes, deletes, imports and snapshots made as the other organisation leave mine untouched.
+  assert.equal((await app.inject({ method: "PATCH", url: "/api/collections/athletes/a1", headers: asOther, payload: { name: "Hacked" } })).statusCode, 404);
+  await app.inject({ method: "PUT", url: "/api/storage/athletes", headers: asOther, payload: { value: JSON.stringify([{ id: "b1", name: "Theirs" }]) } });
+  await app.inject({ method: "DELETE", url: "/api/storage/programs", headers: asOther });
+  const imp = await app.inject({ method: "POST", url: "/api/backup/import", headers: asOther, payload: { athletes: [{ id: "b2" }], programs: [], logs: [] } });
+  assert.equal(imp.statusCode, 200, imp.body);
+  assert.deepEqual(await read("athletes"), [{ id: "a1", name: "Mine" }]);
+  assert.deepEqual(await read("programs"), []);
+  const mySlots = (await app.inject({ method: "GET", url: "/api/snapshots" })).json().slots;
+  assert.ok(mySlots.every((s: { status: string }) => s.status === "missing"));
+  const theirSlots = (await app.inject({ method: "GET", url: "/api/snapshots", headers: asOther })).json().slots;
+  assert.equal(theirSlots.filter((s: { status: string }) => s.status === "valid").length, 1);
+});
+
+test("isolation: row-level security blocks access even if application filtering is bypassed", async () => {
+  const other = await db.createOrganisation("other");
+  await put("athletes", [{ id: "a1" }]);
+
+  // No organisation set on the connection: no rows are visible at all.
+  assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM kv_store")).rows[0].n, 0);
+
+  const client = await db.pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT set_config('app.org_id', $1, true)", [other]);
+    // Scoped to the other organisation: my row is invisible even with no WHERE clause...
+    assert.equal((await client.query("SELECT count(*)::int AS n FROM kv_store")).rows[0].n, 0);
+    // ...cannot be updated or deleted...
+    assert.equal((await client.query("UPDATE kv_store SET value = '[]' WHERE organisation_id = $1", [orgId])).rowCount, 0);
+    assert.equal((await client.query("DELETE FROM kv_store WHERE organisation_id = $1", [orgId])).rowCount, 0);
+    // ...and a row cannot be written into my organisation.
+    await assert.rejects(client.query("INSERT INTO kv_store (organisation_id, key, value) VALUES ($1, 'sports', '[]')", [orgId]), /row-level security/);
+  } finally {
+    await client.query("ROLLBACK");
+    client.release();
+  }
+  assert.deepEqual(await read("athletes"), [{ id: "a1" }]);
+});
+
+test("concurrency: parallel writes to one organisation are serialised, none lost", async () => {
+  await put("athletes", []);
+  const results = await Promise.all(
+    Array.from({ length: 20 }, (_, i) => app.inject({ method: "POST", url: "/api/collections/athletes", payload: { name: `Athlete ${i}` } })),
+  );
+  assert.ok(results.every((r) => r.statusCode === 201));
+  assert.equal((await read("athletes")).length, 20);
+});
+
+test("storage: version increments on every write", async () => {
+  const first = (await put("sports", [])).json();
+  const second = (await put("sports", [{ id: "s1" }])).json();
+  assert.equal(first.version, 1);
+  assert.equal(second.version, 2);
+  assert.equal((await get("sports")).json().version, 2);
 });
