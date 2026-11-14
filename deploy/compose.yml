@@ -14,8 +14,12 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       DATABASE_URL: postgres://${DB_USER}:${DB_PASSWORD}@postgres:5432/${DB_NAME}
       SMTP_URL: smtp://mailpit:1025
+      MAIL_FROM: ${MAIL_FROM:-Impulse <no-reply@impulse.localhost>}
+      # The address people reach this environment at; used in emailed links.
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:${HOST_PORT}}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
     ports:
-      # Loopback only: the app has no authentication yet.
+      # Loopback only until a TLS reverse proxy is in front (stage 8).
       - "127.0.0.1:${HOST_PORT}:3001"
     networks:
       - impulse

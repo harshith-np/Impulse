@@ -49,7 +49,11 @@ npm run import:sqlite -w server -- path/to/impulse.db --name "My club"
 |---|---|---|
 | `DATABASE_URL` | _(required)_ | PostgreSQL connection string. Use a non-superuser role: superusers bypass row-level security. |
 | `PORT` | `3001` | BFF port |
-| `HOST` | `127.0.0.1` | Bind address. Loopback by default — **there is no authentication yet**. |
+| `HOST` | `127.0.0.1` | Bind address |
+| `PUBLIC_URL` | `http://localhost:<PORT>` | Address users reach the app at. Used in emailed links; an `https://` value makes the session cookie HTTPS-only. |
+| `SMTP_URL` | _(none)_ | Outgoing mail. Unset: emails are printed to the server log. |
+| `MAIL_FROM` | `Impulse <no-reply@impulse.localhost>` | Sender address |
+| `TRUST_PROXY` | `false` | Set `true` behind a reverse proxy so rate limits see real client addresses |
 | `APP_ENV` | `local` | Reported by `/healthz` |
 | `CORS_ORIGIN` | _(none)_ | Comma-separated origins, only if the frontend is on a different origin |
 | `STATIC_DIR` | `web/dist` | Built frontend to serve |
@@ -63,7 +67,21 @@ npm run import:sqlite -w server -- path/to/impulse.db --name "My club"
 - Every data statement runs in a transaction scoped to one organisation; PostgreSQL row-level
   security enforces that scope independently of application code.
 - Writes to one organisation are serialised, so multi-collection operations stay atomic.
-- Until accounts exist (stage 3) every request maps to one default organisation.
+
+## Accounts and access
+
+- Sign-up creates a user and an organisation they own. Owners invite others by email link.
+- Roles: **owner** (members, import, restore), **coach** (read and write), **viewer** (read-only).
+  A user can belong to several organisations and switch between them.
+- Sessions are server-side; the browser holds only an `HttpOnly`, `SameSite=Lax` cookie. Passwords
+  are hashed with scrypt; session, invitation and reset tokens are stored only as hashes.
+- Every `/api` route except `/api/health` and `/api/auth/*` requires a session, and a data route's
+  organisation always comes from that session, never from the request.
+- Writes from another origin are refused, auth routes are rate limited per address, and
+  sign-ins, member changes, imports and restores are written to `audit_log`.
+- The browser never stores app data: `storageBridge.js` blocks App.jsx's localStorage fallback so
+  one organisation's data cannot linger for the next person on the same browser.
+- Auth screens and the account menu live in `web/src/auth`; `App.jsx` is still unmodified.
 
 ## How it fits the frontend
 

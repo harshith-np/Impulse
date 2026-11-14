@@ -29,7 +29,4 @@ export type SnapshotSlot = (typeof RECOVERY_SNAPSHOT_SLOTS)[number];
 // Every key App.jsx's storageService ever reads or writes. Anything else is rejected.
 export const ALLOWED_STORAGE_KEYS: ReadonlySet<string> = new Set<string>([...BACKUP_COLLECTION_KEYS, ...RECOVERY_SNAPSHOT_SLOTS]);
 
-// The single organisation every request maps to until accounts and sessions exist.
-export const DEFAULT_ORG_ID = "00000000-0000-4000-8000-000000000001";
-
 export const LEGACY_ROTATIONAL_CATEGORY = "Rotational";

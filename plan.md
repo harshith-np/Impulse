@@ -93,7 +93,7 @@ means moving UI views onto the granular record routes (stage 9).
 
 Built into the BFF rather than a separate identity server, to stay inside a free VM's memory:
 
-- Email + password (argon2id), server-side sessions in PostgreSQL, `HttpOnly`/`Secure`/`SameSite=Lax` cookie.
+- Email + password (scrypt from Node's standard library, so no native module to build), server-side sessions in PostgreSQL, `HttpOnly`/`Secure`/`SameSite=Lax` cookie.
 - Sign-up creates a user and an organisation. Owners invite members by email link.
 - Password reset by emailed token. Needs an SMTP provider with a free tier; in dev and UAT, mail is
   captured by Mailpit (open source) instead of being sent.
@@ -268,7 +268,7 @@ VM is no longer enough. The image-promotion model in section 6 carries over unch
 
 ## 9. Staged build order
 
-Progress: stage 1 and stage 2 complete (2026-11-14).
+Progress: stages 1, 2 and 3 complete (2026-11-14).
 
 ### Stage 1 — Foundation (local only)
 

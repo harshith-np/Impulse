@@ -17,10 +17,17 @@ before(async () => {
 after(async () => { await db.close(); });
 
 // Every test gets a brand-new organisation, so tests never see each other's data. A request
-// can act as another organisation by sending x-test-org (test-only resolver).
+// can act as another organisation by sending x-test-org (test-only session override; real
+// sessions and roles are covered in auth.test.ts).
 beforeEach(async () => {
   orgId = await db.createOrganisation("test");
-  app = await buildApp({ db, logger: false, resolveOrg: (request) => (request.headers["x-test-org"] as string) || orgId });
+  app = await buildApp({
+    db, logger: false,
+    sessionOverride: (request) => ({
+      userId: "00000000-0000-4000-8000-0000000000aa", email: "t@example.test", name: "Test", orgName: "test",
+      orgId: (request.headers["x-test-org"] as string) || orgId, role: "owner",
+    }),
+  });
 });
 afterEach(async () => { await app.close(); });
 
