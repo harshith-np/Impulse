@@ -32,6 +32,10 @@ COPY --from=build /app/server/package.json server/package.json
 COPY --from=build /app/server/dist server/dist
 COPY server/migrations server/migrations
 COPY --from=build /app/web/dist web/dist
+# The app never runs npm. Removing it (and its bundled dependencies) from the runtime image
+# drops code nothing uses, along with any vulnerabilities in it.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 USER node
 ARG BUILD_SHA=dev
 ENV BUILD_SHA=$BUILD_SHA

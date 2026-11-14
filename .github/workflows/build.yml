@@ -1,0 +1,52 @@
+# After CI passes on main: build the release image once, scan it, publish it, deploy it to dev.
+# The same image (tagged sha-<commit>) is later promoted to UAT and prod without rebuilding.
+name: Build
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+      sha: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - name: Image name
+        id: name
+        run: |
+          repo="ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/impulse"
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          echo "image=$repo:sha-${{ github.event.workflow_run.head_sha }}" >> "$GITHUB_OUTPUT"
+      - name: Build
+        run: docker build --build-arg BUILD_SHA=${{ github.event.workflow_run.head_sha }} -t "${{ steps.name.outputs.image }}" .
+      - name: Scan for known vulnerabilities (fixable, high or critical)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image \
+            --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --no-progress "${{ steps.name.outputs.image }}"
+      - name: Publish
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push -q "${{ steps.name.outputs.image }}"
+          docker tag "${{ steps.name.outputs.image }}" "${{ steps.name.outputs.repo }}:main"
+          docker push -q "${{ steps.name.outputs.repo }}:main"
+
+  deploy-dev:
+    needs: image
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: dev
+      image: ${{ needs.image.outputs.image }}
+      build: ${{ needs.image.outputs.sha }}
+    secrets: inherit

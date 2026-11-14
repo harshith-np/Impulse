@@ -268,7 +268,8 @@ VM is no longer enough. The image-promotion model in section 6 carries over unch
 
 ## 9. Staged build order
 
-Progress: stages 1 to 6 complete (2026-11-15). Stage 6 uses nightly pg_dump with an optional
+Progress: stages 1 to 7 complete (2026-11-15). Deploy jobs skip until the host exists (stage 8).
+Stages 1 to 6 complete (2026-11-15). Stage 6 uses nightly pg_dump with an optional
 encrypted rclone off-site copy; continuous WAL archiving (point-in-time recovery) is deferred
 until a storage provider is chosen in stage 8.
 

@@ -92,6 +92,32 @@ npm run import:sqlite -w server -- path/to/impulse.db --name "My club"
   security enforces that scope independently of application code.
 - Writes to one organisation are serialised, so multi-collection operations stay atomic.
 
+## Releases and deployment
+
+One image is built per commit on `main` and promoted unchanged through the environments.
+
+| Step | How | Result |
+|---|---|---|
+| Merge to `main` | CI passes, then the **Build** workflow | Image built, scanned with Trivy (fixable high/critical fails the build), pushed to `ghcr.io/<owner>/impulse:sha-<commit>`, deployed to **dev** |
+| Release candidate | `git tag v4.2.0-rc.1` and push the tag | **Promote** tags that image `v4.2.0-rc.1` and deploys it to **UAT** |
+| Release | `git tag v4.2.0` on the same commit and push it | Image tagged `v4.2.0`; nothing deployed yet |
+| Production | Actions → Promote → Run workflow, version `v4.2.0`, target `prod` | Prod backup, deploy, health check |
+
+Prod only accepts a final version whose commit went to UAT as an `-rc` tag first. Running the
+workflow by hand needs write access to the repository; that is the approval step.
+
+On the host, `deploy/scripts/deploy.sh <env> <image>` does the work: pre-deploy backup (prod),
+pull, start, wait for `/healthz` to report the expected build, and **roll back to the previous
+release by itself** if it does not. `deploy/scripts/rollback.sh <env>` goes back one release by
+hand. Releases are recorded in `deploy/state/`.
+
+Deploy jobs reach the host over SSH using the repository secrets `DEPLOY_HOST`, `DEPLOY_USER`,
+`DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS` and `DEPLOY_PATH`. Until they are set, deploy jobs log
+what they would deploy and skip.
+
+Because a rollback swaps only the image, database migrations must stay compatible with the
+previous release: add tables and columns in one release, remove old ones in a later one.
+
 ## Backups and restore
 
 The shared stack (`compose.infra.yml`) runs a `backup` service that dumps every environment's

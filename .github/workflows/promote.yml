@@ -1,0 +1,94 @@
+# Promotes an already-built image. Nothing is rebuilt: the image tested in dev is the one that
+# reaches UAT and prod.
+#
+#   git tag v4.2.0-rc.1 && git push origin v4.2.0-rc.1   -> deploys to UAT automatically
+#   git tag v4.2.0      && git push origin v4.2.0        -> tags the image as 4.2.0 (no deploy)
+#   Actions -> Promote -> Run workflow (version v4.2.0, target prod)  -> deploys to prod
+#
+# Prod only accepts a final version whose commit was released to UAT as an -rc tag first.
+# Starting the workflow by hand needs write access to the repository: that is the approval step.
+name: Promote
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version tag, e.g. v4.2.0 or v4.2.0-rc.1
+        required: true
+      target:
+        description: Environment
+        required: true
+        type: choice
+        options: [prod, uat]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: promote-${{ github.event.inputs.target || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      target: ${{ steps.plan.outputs.target }}
+      image: ${{ steps.plan.outputs.image }}
+      sha: ${{ steps.plan.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Work out what to promote
+        id: plan
+        env:
+          VERSION: ${{ github.event.inputs.version || github.ref_name }}
+          REQUESTED: ${{ github.event.inputs.target }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            echo "::error::'$VERSION' is not a version tag like v4.2.0 or v4.2.0-rc.1"; exit 1
+          fi
+          git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null || { echo "::error::Tag $VERSION does not exist"; exit 1; }
+          sha=$(git rev-list -n 1 "$VERSION")
+          git merge-base --is-ancestor "$sha" origin/main || { echo "::error::$VERSION is not on main"; exit 1; }
+
+          rc=false; [[ "$VERSION" == *-rc.* ]] && rc=true
+          if [[ "$EVENT" == push ]]; then
+            target=$([[ $rc == true ]] && echo uat || echo "")
+          else
+            target="$REQUESTED"
+          fi
+          if [[ "$target" == prod ]]; then
+            [[ $rc == false ]] || { echo "::error::Prod takes a final version (v4.2.0), not a release candidate"; exit 1; }
+            git tag --points-at "$sha" | grep -q -- '-rc\.' || { echo "::error::$VERSION was never released to UAT as an -rc tag"; exit 1; }
+          fi
+
+          repo="ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/impulse"
+          {
+            echo "sha=$sha"
+            echo "target=$target"
+            echo "image=$repo:sha-$sha"
+            echo "repo=$repo"
+          } >> "$GITHUB_OUTPUT"
+          echo "### $VERSION → ${target:-no deployment} (commit ${sha:0:7})" >> "$GITHUB_STEP_SUMMARY"
+      - name: Tag the existing image with the version
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker buildx imagetools inspect "${{ steps.plan.outputs.image }}" >/dev/null \
+            || { echo "::error::No image for this commit. Was it built by the Build workflow on main?"; exit 1; }
+          docker buildx imagetools create -t "${{ steps.plan.outputs.repo }}:${{ github.event.inputs.version || github.ref_name }}" "${{ steps.plan.outputs.image }}"
+
+  deploy:
+    needs: resolve
+    if: needs.resolve.outputs.target != ''
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: ${{ needs.resolve.outputs.target }}
+      image: ${{ needs.resolve.outputs.image }}
+      build: ${{ needs.resolve.outputs.sha }}
+    secrets: inherit

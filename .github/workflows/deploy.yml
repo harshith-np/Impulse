@@ -1,0 +1,66 @@
+# Reusable: deploys one image to one environment on the host over SSH.
+# Called by build.yml (dev) and promote.yml (uat, prod).
+#
+# Repository secrets (set in stage 8, when the host exists):
+#   DEPLOY_HOST         host name or IP
+#   DEPLOY_USER         SSH user on the host
+#   DEPLOY_SSH_KEY      private key for that user (an ed25519 key made only for this)
+#   DEPLOY_KNOWN_HOSTS  output of `ssh-keyscan <host>`, so the host's identity is checked
+#   DEPLOY_PATH         path of the repository checkout on the host, e.g. /srv/impulse
+# Until DEPLOY_HOST is set, the job reports what it would deploy and skips.
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      image:
+        type: string
+        required: true
+      build:
+        description: Commit SHA the image's /healthz must report
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # Never run two deploys to the same environment at once; queue them instead.
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - name: Deploy ${{ inputs.image }} to ${{ inputs.environment }}
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          IMAGE: ${{ inputs.image }}
+          BUILD: ${{ inputs.build }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT: ${{ inputs.build }}
+        run: |
+          if [ -z "$DEPLOY_HOST" ]; then
+            echo "::warning::No deploy host configured yet (stage 8). Would deploy $IMAGE to $ENVIRONMENT."
+            exit 0
+          fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # The host checks out the deploy scripts of the commit being deployed, logs in to the
+          # registry with this job's short-lived token just long enough to pull, then deploys.
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes "$DEPLOY_USER@$DEPLOY_HOST" \
+            "set -e; cd '$DEPLOY_PATH'; git fetch -q origin; git checkout -q '$COMMIT' -- deploy;
+             echo '$REGISTRY_TOKEN' | docker login ghcr.io -u '$REGISTRY_USER' --password-stdin >/dev/null;
+             trap 'docker logout ghcr.io >/dev/null' EXIT;
+             deploy/scripts/deploy.sh '$ENVIRONMENT' '$IMAGE' --expect-build '$BUILD'"
